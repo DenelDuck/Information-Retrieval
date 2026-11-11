@@ -6,6 +6,7 @@ import torch
 import requests
 import transformers
 from bs4 import BeautifulSoup
+from transformers import BitsAndBytesConfig
 
 from utils.general_utils import passages2string
 from c5_task_evaluation.src.llm_generator import LLMGenerator_api, LLMGenerator_hf_local, StopOnSequence
@@ -31,7 +32,37 @@ class BasicRAG:
         if args.model_source == 'api':
             self.generator = LLMGenerator_api(args.model_name_or_path)
         elif args.model_source == 'hf_local':
-            backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path, dtype=torch.bfloat16).to(device) # attn_implementation="eager"
+            
+            precision = os.environ.get("QWEN_PRECISION", "4bit").lower()
+            if precision == "fp16":
+                backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
+                    args.model_name_or_path,
+                    dtype=torch.float16,
+                    device_map="auto",
+                )
+            elif precision == "8bit":
+                backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
+                    args.model_name_or_path,
+                    quantization_config=BitsAndBytesConfig(
+                        load_in_8bit=True,
+                        llm_int8_threshold=6.0,
+                    ),
+                    dtype=torch.float16,
+                    device_map={"": device},
+                )
+            else:
+                backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
+                    args.model_name_or_path,
+                    quantization_config=BitsAndBytesConfig(
+                        load_in_4bit=True,
+                        bnb_4bit_compute_dtype=torch.float16,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_use_double_quant=True,
+                    ),
+                    dtype=torch.float16,
+                    device_map={"": device},
+                )
+            
             backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
             self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
         else:
@@ -104,7 +135,10 @@ class NoRetrieval(BasicRAG):
         output_text, _ = self.generator.generate(messages, temperature=generation_temp)
         reasoning = self.get_think(output_text)
         prediction = self.get_answer(output_text)
-        reasoning_path = [{'think': reasoning, 'prediction': prediction}]
+        step = {'think': reasoning, 'prediction': prediction}
+        if os.environ.get("GEN_DEBUG") == "1":
+            step['raw_output'] = output_text
+        reasoning_path = [step]
         
         return reasoning_path, prediction
 
@@ -129,6 +163,8 @@ class SingleRetrieval(BasicRAG):
             {'think': '', 'search_query': '', 'docs': search_docs},
             {'think': reasoning, 'prediction': prediction}
         ]
+        if os.environ.get("GEN_DEBUG") == "1":
+            reasoning_path[-1]['raw_output'] = output_text
         
         return reasoning_path, prediction
 
