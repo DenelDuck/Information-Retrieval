@@ -587,6 +587,7 @@ class ReAct_Model(BasicRAG):
         input_prompt = instruct_exps + f"Question: {search_query}\n"
         
         reasoning_path = []
+        action_type = None
         for iter_num in range(1, self.args.max_iter+1):
             messages = [
                 {"role": "system", "content": ''},

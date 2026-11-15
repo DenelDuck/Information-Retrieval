@@ -43,12 +43,6 @@ class LLMGenerator_api:
 
 class LLMGenerator_hf_local:
     def __init__(self, generation_model, generation_tokenizer, device, args):
-
-        if torch.cuda.is_available():
-            torch.backends.cuda.enable_flash_sdp(False)
-            torch.backends.cuda.enable_mem_efficient_sdp(True)
-            torch.backends.cuda.enable_math_sdp(False)
-
         self.generator = generation_model
         self.tokenizer = generation_tokenizer
         self.device = device
@@ -75,15 +69,10 @@ class LLMGenerator_hf_local:
         self,
         messages,
         stopping_criteria=None,
-        max_new_tokens=None,
-        do_sample=None,
+        max_new_tokens=1024,
+        do_sample=True,
         temperature=0.7,
     ):
-        # Diagnostic knobs (env vars). Defaults preserve repo behaviour.
-        if max_new_tokens is None:
-            max_new_tokens = int(os.environ.get("GEN_MAX_NEW_TOKENS", "1024"))
-        if do_sample is None:
-            do_sample = os.environ.get("GEN_DO_SAMPLE", "1") == "1"
         if self.tokenizer.chat_template:
             input_prompt = self.tokenizer.apply_chat_template(
                 messages,
@@ -93,29 +82,17 @@ class LLMGenerator_hf_local:
         
         input_ids = self.tokenizer.encode(input_prompt, return_tensors='pt').to(self.device)
         attention_mask = torch.ones_like(input_ids)
-        gen_kwargs = dict(
+        outputs = self.generator.generate(
+            input_ids,
+            attention_mask=attention_mask,
             max_new_tokens=max_new_tokens,
             stopping_criteria=stopping_criteria,
             pad_token_id=self.tokenizer.eos_token_id,
             do_sample=do_sample,
-            temperature=temperature,
-        )
-        if os.environ.get("GEN_TOP_P"):
-            gen_kwargs["top_p"] = float(os.environ["GEN_TOP_P"])
-        outputs = self.generator.generate(
-            input_ids,
-            attention_mask=attention_mask,
-            **gen_kwargs
+            temperature=temperature
         )
         output_ = outputs[0]
         generated_tokens = output_[input_ids.shape[1]:]
         output_text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
-
-        if os.environ.get("GEN_DEBUG") == "1":
-            print(
-                f"[GEN_DEBUG] in_tokens={int(input_ids.shape[1])} "
-                f"out_tokens={int(generated_tokens.shape[0])} raw={output_text[:400]!r}",
-                flush=True,
-            )
         
         return output_text, output_
