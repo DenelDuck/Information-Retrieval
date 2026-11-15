@@ -43,6 +43,15 @@ class LLMGenerator_api:
 
 class LLMGenerator_hf_local:
     def __init__(self, generation_model, generation_tokenizer, device, args):
+        # Optional: force the memory-efficient SDPA kernel on pre-Ampere GPUs.
+        # Not needed for the reported runs (4-bit k=50, ReAct k=3 and fp16 k=50 all
+        # ran without it). Re-enable if a long-prompt run falls back to math attention
+        # and OOMs on an 11 GB card.
+        # if torch.cuda.is_available():
+        #     torch.backends.cuda.enable_flash_sdp(False)
+        #     torch.backends.cuda.enable_mem_efficient_sdp(True)
+        #     torch.backends.cuda.enable_math_sdp(False)
+
         self.generator = generation_model
         self.tokenizer = generation_tokenizer
         self.device = device
