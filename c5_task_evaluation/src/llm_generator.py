@@ -31,7 +31,10 @@ class LLMGenerator_api:
         self.generator_model = generation_model
         self.client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.getenv("OPENAI_API_KEY"))
         
-    def generate(self, messages, temperature=0.0):
+    def generate(self, messages, temperature=0.0, **kwargs):
+        # Accept HF-local generation kwargs (stopping_criteria, max_new_tokens)
+        # so the deep-research models can use the same call signature with API
+        # and local models. The API endpoint does not consume these values.
         completion = self.client.chat.completions.create(
             model=self.generator_model,
             messages=messages

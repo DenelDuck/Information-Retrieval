@@ -93,6 +93,47 @@ Thought can reason about the current situation, and Action can be three types:
 (3) Finish[answer], which returns the answer and finishes the task.
 Here are some examples.\n"""
 
+PARALLEL_REACT_INSTRUCTION = """Solve a question answering task with interleaving Thought, Action, Observation steps.
+At each step you may issue one or more independent Search actions in the same Action block. All searches in one block are executed in parallel, and their observations are returned together. This lets you explore several independent pieces of information at once instead of one at a time.
+Action can be two types:
+(1) Search[entity], which searches the corpus for the entity or phrase and returns the top passages.
+(2) Finish[answer], which returns the final numerical answer and finishes the task.
+To issue several searches, separate them with semicolons in the same Action block, for example:
+Thought 1: I need the values for A, B, and C, which are independent, so I can search for them in parallel.
+Action 1: Search[A]; Search[B]; Search[C]
+Observation 1:
+Search results for "A": ...
+Search results for "B": ...
+Search results for "C": ...
+Do not issue more than {max_queries} searches in one Action block. If a search reveals new independent sub-questions, issue another parallel batch. When you have enough information, use Finish[answer] with a single short numerical answer.
+Here are some examples.
+"""
+
+PARALLEL_REACT_EXAMPLES = """Question: What is the total number of employees of the three largest companies in the dataset?
+Thought 1: I need the employee counts for the three largest companies. These are independent lookups, so I can search for them in parallel.
+Action 1: Search[largest companies by revenue]; Search[employee count of company A]; Search[employee count of company B]
+Observation 1:
+Search results for "largest companies by revenue": Company A has the highest revenue, followed by Company B and Company C.
+Search results for "employee count of company A": Company A has 10 employees.
+Search results for "employee count of company B": Company B has 20 employees.
+Thought 2: The largest companies are A, B, and C. I have counts for A and B but not C, so I will search for C.
+Action 2: Search[employee count of company C]
+Observation 2:
+Search results for "employee count of company C": Company C has 30 employees.
+Thought 3: The counts are 10, 20, and 30. The total is 60.
+Action 3: Finish[60]
+
+Question: What is the median graph girth among Platonic graphs whose graph radius is less than or equal to 3?
+Thought 1: I need the graph girth and graph radius of the Platonic graphs. I can search for the relevant pages in parallel.
+Action 1: Search[Platonic graphs graph girth]; Search[Platonic graphs graph radius]
+Observation 1:
+Search results for "Platonic graphs graph girth": Tetrahedron 3, Cube 4, Octahedron 3, Dodecahedron 5, Icosahedron 3.
+Search results for "Platonic graphs graph radius": Tetrahedron 1, Cube 3, Octahedron 2, Dodecahedron 5, Icosahedron 3.
+Thought 2: The graphs with radius <= 3 are Tetrahedron (3), Cube (4), Octahedron (3), and Icosahedron (3). Their girths are 3, 4, 3, 3, so the median is 3.
+Action 2: Finish[3]
+
+"""
+
 SELF_ASK_PROMPT_MULTI_HOP = """Given the following question, answer it by providing follow up questions and intermediate answers. If intermediate questions are not necessarry, answer the question directly. You are provided with evidence that can help you arrive at the answer before the question.
 After "So the final answer is:", please provide the final answer in short form only — not a full sentence — and do not include any extra text or explanation.
 #
