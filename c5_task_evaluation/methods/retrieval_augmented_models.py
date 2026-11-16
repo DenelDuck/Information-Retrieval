@@ -10,7 +10,7 @@ from transformers import BitsAndBytesConfig
 
 from utils.general_utils import passages2string
 from c5_task_evaluation.src.llm_generator import LLMGenerator_api, LLMGenerator_hf_local, StopOnSequence
-from c5_task_evaluation.src.retrieval_models_local import BM25Retriever, RerankRetriever, DenseRetriever, OracleRetriever, PrecomputedRetriever
+from c5_task_evaluation.src.retrieval_models_local import BM25Retriever, RerankRetriever, DenseRetriever, OracleRetriever, PrecomputedRetriever, load_docs
 from c5_task_evaluation.prompts.prompt_templetes import (
     SYSTEM_PROMPT_NO_RETRIEVAL,
     SYSTEM_PROMPT_SINGLE_RETRIEVAL,
@@ -18,6 +18,7 @@ from c5_task_evaluation.prompts.prompt_templetes import (
     PROMPT_SEARCHR1,
     PROMPT_STEPSEARCH,
     REACT_INSTRUCTION,
+    REACT_PARALLEL_INSTRUCTION,
     SELF_ASK_PROMPT_MULTI_HOP,
     get_multiqa_search_o1_instruction,
     get_task_instruction_openqa,
@@ -656,7 +657,304 @@ class ReAct_Model(BasicRAG):
             )
             pred_answer = output_text[:-1]
             reasoning_path.append({'think': '', 'prediction': pred_answer})
-        
+
+        return reasoning_path, pred_answer
+
+
+class ReActParallel_Model(ReAct_Model):
+    """
+    Phase 2: ReAct with parallel sub-queries (loosely after ParallelSearch, Zhao et al. 2025).
+
+    Identical to ReAct_Model (same generation loop, stopping criteria and forced Finish) except:
+      - Few-shot examples: the same six questions, but the four two-entity questions use a
+        parallel Search (select with --react_examples parallel|original).
+    and for the Search action:
+      - Search[q1 ## q2 ## ...] is split on '##' into sub-queries (stripped, empty and duplicate
+        sub-queries dropped, optionally capped by --max_subqueries).
+      - All sub-queries are retrieved together (one batched E5 encode + FAISS search for dense
+        retrievers; sequential fallback for other retrievers).
+      - The Observation contains each sub-query's top-k docs in order, each block prefixed with
+        "[sub-query]". A Search with a single sub-query gives exactly the baseline Observation.
+      - After a parallel search, Lookup works on the docs of all sub-queries; each returned
+        sentence is prefixed with "[sub-query]". After a single search, Lookup is unchanged.
+      - Every sub-query is logged as its own search step in reasoning_path (with 'parallel_group'
+        = iteration number, 'subquery_index', 'num_subqueries'), so the interleaved
+        entity_recall@k counts each sub-query like a separate search.
+    A parallel Search uses one iteration of the max_iter budget, the same as a normal Search.
+    """
+    SUBQUERY_SEP = '##'
+
+    def __init__(self, device, args):
+        super().__init__(device, args)
+        self.instruction = REACT_PARALLEL_INSTRUCTION
+        self.max_subqueries = getattr(args, 'max_subqueries', 0) or 0
+
+        # Few-shot examples: the same six questions as ReAct_Model. The two dependent chains
+        # (Colorado orogeny, Milhouse) stay sequential so the model also sees when NOT to
+        # decompose; the four questions about two independent entities use one parallel Search.
+        # DRAFT: written as a starting point; review and rewrite before running experiments.
+        simple6 = self.examples['webthink_simple6']
+        self.examples['webthink_parallel6'] = [
+            simple6[0],  # Colorado orogeny: each search depends on the previous one
+            simple6[1],  # Milhouse: single entity + Lookup
+            {
+                "question": 'Which documentary is about Finnish rock groups, Adam Clayton Powell or The Saimaa Gesture?',
+                "steps": [
+                    {
+                        "Thought": 'I need to search Adam Clayton Powell and The Saimaa Gesture, and find which documentary is about Finnish rock groups. The two searches do not depend on each other, so I can search them in parallel.',
+                        "Action": 'Search[Adam Clayton Powell ## The Saimaa Gesture]',
+                        "Observation": "[Adam Clayton Powell] Could not find [Adam Clayton Powell]. Similar: ['Adam Clayton Powell III', 'Seventh Avenue (Manhattan)', 'Adam Clayton Powell Jr. State Office Building', 'Isabel Washington Powell', 'Adam Powell', 'Adam Clayton Powell (film)', 'Giancarlo Esposito'].\n[The Saimaa Gesture] The Saimaa Gesture (Finnish: Saimaa-ilmiö) is a 1981 Finnish documentary film about Finnish rock groups touring Lake Saimaa.",
+                    },
+                    {
+                        "Thought": 'The Saimaa Gesture is a documentary about Finnish rock groups. Adam Clayton Powell refers to a politician and a film about him, not to Finnish rock groups. So the answer is The Saimaa Gesture.',
+                        "Action": 'Finish[The Saimaa Gesture]',
+                    },
+                ]
+            },
+            {
+                "question": 'What profession does Nicholas Ray and Elia Kazan have in common?',
+                "steps": [
+                    {
+                        "Thought": 'I need to search Nicholas Ray and Elia Kazan, find their professions, then find the profession they have in common. The two searches are independent, so I can search them in parallel.',
+                        "Action": 'Search[Nicholas Ray ## Elia Kazan]',
+                        "Observation": '[Nicholas Ray] Nicholas Ray (born Raymond Nicholas Kienzle Jr., August 7, 1911 – June 16, 1979) was an American film director, screenwriter, and actor best known for the 1955 film Rebel Without a Cause.\n[Elia Kazan] Elia Kazan was an American film and theatre director, producer, screenwriter and actor.',
+                    },
+                    {
+                        "Thought": 'Professions of Nicholas Ray are director, screenwriter, and actor. Professions of Elia Kazan are director, producer, screenwriter, and actor. So profession Nicholas Ray and Elia Kazan have in common is director, screenwriter, and actor.',
+                        "Action": 'Finish[director, screenwriter, actor]',
+                    },
+                ]
+            },
+            {
+                "question": "Which magazine was started first Arthur's Magazine or First for Women?",
+                "steps": [
+                    {
+                        "Thought": "I need to search Arthur's Magazine and First for Women, and find which was started first. I can search both magazines in parallel.",
+                        "Action": "Search[Arthur's Magazine ## First for Women]",
+                        "Observation": "[Arthur's Magazine] Arthur's Magazine (1844-\u0080\u00931846) was an American literary periodical published in Philadelphia in the 19th century.\n[First for Women] First for Women is a woman's magazine published by Bauer Media Group in the USA.[1] The magazine was started in 1989.",
+                    },
+                    {
+                        "Thought": "Arthur's Magazine was started in 1844 and First for Women was started in 1989. 1844 (Arthur's Magazine) < 1989 (First for Women), so Arthur's Magazine was started first.",
+                        "Action": "Finish[Arthur's Magazine]",
+                    },
+                ]
+            },
+            {
+                "question": 'Were Pavel Urysohn and Leonid Levin known for the same type of work?',
+                "steps": [
+                    {
+                        "Thought": 'I need to search Pavel Urysohn and Leonid Levin, find their types of work, then find if they are the same. The two searches are independent, so I can search them in parallel.',
+                        "Action": 'Search[Pavel Urysohn ## Leonid Levin]',
+                        "Observation": '[Pavel Urysohn] Pavel Samuilovich Urysohn (February 3, 1898 â\u0080\u0093 August 17, 1924) was a Soviet mathematician who is best known for his contributions in dimension theory.\n[Leonid Levin] Leonid Anatolievich Levin is a Soviet-American mathematician and computer scientist.',
+                    },
+                    {
+                        "Thought": 'Pavel Urysohn is a mathematician. Leonid Levin is a mathematician and computer scientist. So Pavel Urysohn and Leonid Levin have the same type of work.',
+                        "Action": 'Finish[yes]',
+                    },
+                ]
+            },
+        ]
+
+        # --react_examples: 'parallel' (default) or 'original' (baseline examples, for an
+        # instruction-only ablation)
+        example_set = getattr(args, 'react_examples', 'parallel') or 'parallel'
+        key = 'webthink_parallel6' if example_set == 'parallel' else 'webthink_simple6'
+        self.examples_text = ''
+        for example in self.examples[key]:
+            self.examples_text += f"Question: {example['question']}\n"
+            for step_i, think_step in enumerate(example['steps']):
+                for step_key, step_val in think_step.items():
+                    self.examples_text += f"{step_key} {step_i+1}: {step_val}\n"
+            self.examples_text += "\n"
+
+    def split_subqueries(self, action_entity):
+        subqueries = []
+        for sq in action_entity.split(self.SUBQUERY_SEP):
+            sq = sq.strip()
+            if sq and sq not in subqueries:
+                subqueries.append(sq)
+        if self.max_subqueries > 0:
+            subqueries = subqueries[:self.max_subqueries]
+        return subqueries
+
+    def _batch_search_for_step(self, subqueries):
+        """
+        Retrieve all sub-queries of one Search action.
+        Returns a list (one entry per sub-query) of (docs_for_llm, ranked_list), the same
+        format as BasicRAG._search_for_step.
+        """
+        qid = getattr(self, '_current_qid', None)
+        if len(subqueries) == 1 or not isinstance(self.retriever, DenseRetriever):
+            return [self._search_for_step(sq, qid=qid) for sq in subqueries]
+
+        eval_k = max(self.args.retrieval_eval_ks) if getattr(self.args, 'retrieval_eval_ks', None) else 1000
+        topk = getattr(self.args, 'retrieval_topk', 3)
+        query_embs = self.retriever.encoder.encode(subqueries)
+        batch_scores, batch_idxs = self.retriever.index.search(query_embs, k=eval_k)
+
+        results = []
+        for scores, idxs in zip(batch_scores.tolist(), batch_idxs.tolist()):
+            docs = load_docs(self.retriever.corpus, idxs)
+            if not docs:
+                results.append(([], []))
+                continue
+            ranked_list = list(zip(docs, scores))
+            results.append((docs[:topk], ranked_list))
+        return results
+
+    def _set_page(self, subqueries, results):
+        """
+        Store the passage used by Lookup: the docs of ALL sub-queries, kept per sub-query.
+        Per sub-query, the text is built exactly like ReAct_Model.retriever_search.
+        """
+        self.page_parts = []
+        for sq, (docs, _) in zip(subqueries, results):
+            text = ""
+            for doc in docs:
+                content = doc['contents']
+                text += "\n".join(content.split("\n")[1:])
+            self.page_parts.append((sq, text))
+        self.page = "".join(text for _, text in self.page_parts)
+        self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
+
+    def construct_lookup_list(self, keyword):
+        """
+        After a single-sub-query Search: identical to ReAct_Model (no prefix).
+        After a parallel Search: matching sentences from every sub-query's docs, in sub-query
+        order, each prefixed with "[sub-query]" like the Observation.
+        """
+        parts = getattr(self, 'page_parts', None)
+        if not parts or len(parts) == 1:
+            return super().construct_lookup_list(keyword)
+
+        lookup_list = []
+        for sq, text in parts:
+            paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
+            sentences = []
+            for p in paragraphs:
+                sentences += p.split('. ')
+            sentences = [s.strip() + '.' for s in sentences if s.strip()]
+            lookup_list += [f"[{sq}] {s}" for s in sentences if keyword.lower() in s.lower()]
+        return lookup_list
+
+    def parallel_search(self, action_entity, thought, iter_num):
+        """
+        Run a (possibly parallel) Search action.
+        Returns (observation, search_steps) where search_steps are reasoning_path entries.
+        """
+        subqueries = self.split_subqueries(action_entity)
+        if not subqueries:
+            return f"Invalid action: Search[{action_entity}]", []
+
+        results = self._batch_search_for_step(subqueries)
+
+        if len(subqueries) == 1:
+            obs = passages2string(results[0][0])
+        else:
+            obs = ""
+            for sq, (docs, _) in zip(subqueries, results):
+                block = passages2string(docs) if docs else "No results.\n"
+                obs += f"[{sq}] {block}"
+        self._set_page(subqueries, results)
+
+        search_steps = []
+        for sq_i, (sq, (docs, ranked_list)) in enumerate(zip(subqueries, results), start=1):
+            step_entry = {
+                'think': thought,
+                'action_type': 'search',
+                'search_query': sq,
+                'docs': docs,
+                'parallel_group': iter_num,
+                'subquery_index': sq_i,
+                'num_subqueries': len(subqueries),
+            }
+            if ranked_list is not None:
+                step_entry['ranked_list'] = ranked_list
+            search_steps.append(step_entry)
+        return obs, search_steps
+
+    def inference(self, question, generation_temp=0.7, qid=None):
+        # Same loop as ReAct_Model.inference; only the Search branch differs.
+        self._current_qid = qid
+        self.page = None
+        self.page_parts = None
+        self.lookup_keyword = None
+        self.lookup_list = None
+        self.lookup_cnt = None
+        search_query = question
+        instruct_exps = self.instruction + self.examples_text
+        input_prompt = instruct_exps + f"Question: {search_query}\n"
+
+        reasoning_path = []
+        action_type = None
+        for iter_num in range(1, self.args.max_iter+1):
+            messages = [
+                {"role": "system", "content": ''},
+                {"role": "user", "content": input_prompt + f"Thought {iter_num}:"}
+            ]
+            thought_action, _ = self.generator.generate(
+                messages,
+                self.generate_stopping_criteria([f"\n\nObservation {iter_num}:", f"\nObservation {iter_num}:", f"Observation {iter_num}:", f"Observation {iter_num}: ", f"\nObservation {iter_num}: "]),
+                temperature=generation_temp
+            )
+            try:
+                thought, action = thought_action.strip().split(f"Action {iter_num}:")
+            except:
+                thought = thought_action.strip().split('\n')[0]
+                messages = [
+                    {"role": "system", "content": ''},
+                    {"role": "user", "content": input_prompt + f"Thought {iter_num}: {thought}\nAction {iter_num}:"}
+                ]
+                action, _ = self.generator.generate(
+                    messages,
+                    self.generate_stopping_criteria(["]\n", "]\n\n", " ]\n", " ]\n\n"]),
+                    temperature=generation_temp
+                )
+
+            thought = thought.replace('\n', ' ').strip()
+            action_text = self.clean_action(action).replace('\n', ' ').strip()
+            action_text = self.extract_action_text(action_text)
+
+            if action_text: # if the action text is valid
+                action_type, action_entity = self.extract_action_type_entity(action_text)
+                if action_type == 'search':
+                    obs, search_steps = self.parallel_search(action_entity, thought, iter_num)
+                    reasoning_path.extend(search_steps)
+                    done = False
+                else:
+                    action_type, action_entity, _, _, obs, done = self.get_observation(action_text)
+                    if action_type == 'lookup':
+                        reasoning_path.append({'think': thought, 'action_type': action_type, 'entity': action_entity, 'observation': obs})
+                    elif action_type == 'finish':
+                        reasoning_path.append({'think': thought, 'prediction': action_entity})
+                        pred_answer = action_entity
+                obs = obs.replace('\\n', ' ').strip() if obs else None
+
+                if done or (iter_num == self.args.max_iter):
+                    break
+
+                current_step_text = self.current_step_template.format(
+                    iter_num=iter_num,
+                    think=thought,
+                    action_text=action_text,
+                    observation=obs
+                )
+                input_prompt += current_step_text
+
+        # Regenerate the last sentence if it is needed
+        if action_type != 'finish':
+            messages = [
+                {"role": "system", "content": ''},
+                {"role": "user", "content": input_prompt + f"Action {iter_num+1}: Finish["}
+            ]
+            output_text, _ = self.generator.generate(
+                messages,
+                self.generate_stopping_criteria(["]", "] ", ']\n', ']\n ', ']\n\n', ']\n\n ']),
+                max_new_tokens=32
+            )
+            pred_answer = output_text[:-1]
+            reasoning_path.append({'think': '', 'prediction': pred_answer})
+
         return reasoning_path, pred_answer
 
 class SearchO1_Model(BasicRAG):

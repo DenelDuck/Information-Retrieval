@@ -93,6 +93,15 @@ Thought can reason about the current situation, and Action can be three types:
 (3) Finish[answer], which returns the answer and finishes the task.
 Here are some examples.\n"""
 
+REACT_PARALLEL_INSTRUCTION = """Solve a question answering task with interleaving Thought, Action, Observation steps.
+Thought can reason about the current situation, and Action can be three types:
+(1) Search[entity], which searches the exact entity on Wikipedia and returns the first paragraph if it exists. If not, it will return some similar entities to search. 
+If the question is complex or involves multiple parts, you are encouraged to decompose it into smaller independent sub-queries and search them in parallel by 
+separating them with ##, e.g. Search[entity 1 ## entity 2]. The Observation will then contain the result for each sub-query, in the same order, each prefixed with its sub-query in brackets.
+(2) Lookup[keyword], which returns the next sentence containing keyword in the current passage. After a parallel search, the current passage contains the results of all sub-queries, and each returned sentence is prefixed with its sub-query in brackets.
+(3) Finish[answer], which returns the answer and finishes the task.
+Here are some examples.\n"""
+
 SELF_ASK_PROMPT_MULTI_HOP = """Given the following question, answer it by providing follow up questions and intermediate answers. If intermediate questions are not necessarry, answer the question directly. You are provided with evidence that can help you arrive at the answer before the question.
 After "So the final answer is:", please provide the final answer in short form only — not a full sentence — and do not include any extra text or explanation.
 #
