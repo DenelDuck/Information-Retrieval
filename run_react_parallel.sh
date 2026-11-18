@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --gres=gpu:1
 #SBATCH --mem=20G
-#SBATCH --time=06:00:00
+#SBATCH --time=12:00:00
 #SBATCH --output=logs/react_parallel_%j.out
 
 # Phase 2: ReAct with parallel sub-queries (Search[q1 ## q2]) with E5 + Qwen2.5-7B-Instruct (4-bit).
@@ -18,12 +18,12 @@
 #   sbatch run_react_parallel.sh wiki1
 #   sbatch run_react_parallel.sh ecommerce
 #   sbatch run_react_parallel.sh wiki1 1112-1200      # explicit run tag (for resuming)
-#   MAX_SUBQUERIES=4 sbatch run_react_parallel.sh wiki1   # cap sub-queries per Search (default 0 = no cap)
+#   MAX_SUBQUERIES=4 sbatch run_react_parallel.sh wiki1   # cap sub-queries per Search (default 3; 0 = no cap)
 #   EXAMPLES=original sbatch run_react_parallel.sh wiki1  # parallel instruction + original few-shot examples (ablation)
 #   LIMIT=5 sbatch run_react_parallel.sh wiki1 smoke      # smoke test: only the first 5 queries
 #
 # Output:
-#   run_output/phase2_react_parallel_<examples>ex_<dataset>_<tag>/<dataset>_test/generation_deep_research_react_parallel/
+#   run_output/phase2_react_parallel_<examples>ex_sq<max_subqueries>_<dataset>_<tag>/<dataset>_test/generation_deep_research_react_parallel/
 #
 # Notes:
 #   - retrieval_topk=3 is what goes into the prompt each step. Do NOT raise it to 50:
@@ -40,7 +40,7 @@ cd "$HOME/data/total-recall-qa"
 
 DATASET="${1:-wiki1}"
 TAG="${2:-$(date +%m%d-%H%M)}"
-MAX_SUBQUERIES="${MAX_SUBQUERIES:-0}"
+MAX_SUBQUERIES="${MAX_SUBQUERIES:-3}"
 EXAMPLES="${EXAMPLES:-parallel}"   # parallel | original
 
 export OPENAI_API_KEY=dummy
@@ -100,5 +100,5 @@ echo "=== index: $INDEX ==="
   --dataset_file "$QFILE" \
   --qrel_file "$RELFILE" \
   --devices 0 \
-  --run "phase2_react_parallel_${EXAMPLES}ex_${DATASET}_${TAG}" \
+  --run "phase2_react_parallel_${EXAMPLES}ex_sq${MAX_SUBQUERIES}_${DATASET}_${TAG}" \
   ${LIMIT:+--limit "$LIMIT"}

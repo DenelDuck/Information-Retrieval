@@ -686,13 +686,14 @@ class ReActParallel_Model(ReAct_Model):
 
     def __init__(self, device, args):
         super().__init__(device, args)
-        self.instruction = REACT_PARALLEL_INSTRUCTION
         self.max_subqueries = getattr(args, 'max_subqueries', 0) or 0
+        # Tell the model the cap (same value that split_subqueries enforces); no sentence when 0 = no limit.
+        max_subqueries_rule = f" Use at most {self.max_subqueries} sub-queries in one Search." if self.max_subqueries > 0 else ""
+        self.instruction = REACT_PARALLEL_INSTRUCTION.replace('{max_subqueries_rule}', max_subqueries_rule)
 
         # Few-shot examples: the same six questions as ReAct_Model. The two dependent chains
         # (Colorado orogeny, Milhouse) stay sequential so the model also sees when NOT to
         # decompose; the four questions about two independent entities use one parallel Search.
-        # DRAFT: written as a starting point; review and rewrite before running experiments.
         simple6 = self.examples['webthink_simple6']
         self.examples['webthink_parallel6'] = [
             simple6[0],  # Colorado orogeny: each search depends on the previous one

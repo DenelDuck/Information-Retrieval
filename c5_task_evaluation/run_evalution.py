@@ -1195,7 +1195,7 @@ def main():
 
     # Other arguments
     parser.add_argument('--max_iter', type=int, default=20, help='Maximum iterations for multi-step models (default: 10)')
-    parser.add_argument('--max_subqueries', type=int, default=0, help='react_parallel only: max sub-queries kept from one Search[q1 ## q2 ## ...] action; extra ones are dropped (default: 0 = no limit)')
+    parser.add_argument('--max_subqueries', type=int, default=3, help='react_parallel only: max sub-queries per Search[q1 ## q2 ## ...] action; stated in the instruction, and extra ones are dropped (default: 3; 0 = no limit)')
     parser.add_argument('--react_examples', type=str, default='parallel', choices=['parallel', 'original'], help='react_parallel only: few-shot examples with parallel Search steps, or the original ReAct examples (instruction-only ablation) (default: parallel)')
     parser.add_argument('--device', type=int, default=0, help='CUDA device ID when using single GPU (default: 0)')
     parser.add_argument('--devices', type=str, default=None, help='Comma-separated GPU IDs (e.g. "0,1,2,3"). If not set, all available GPUs are used automatically. Set to "0" to force single-GPU.')
