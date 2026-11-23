@@ -719,6 +719,9 @@ class ParallelReAct_Model(ReAct_Model):
     retrievers), and their observations are returned in the same prompt turn.
     The rest of the loop (Thought -> Action -> Observation) is identical to
     ReAct, so the two methods can be compared directly.
+
+    Lookup[keyword] works on the full text of all passages from the most recent
+    Search block (each returned sentence prefixed with its search query). 
     """
 
     def __init__(self, device, args):
@@ -758,9 +761,35 @@ class ParallelReAct_Model(ReAct_Model):
                 parts.append(f'Search results for "{query}":\nNo results found.')
         return "\n\n".join(parts)
 
+    def set_lookup_page(self, queries, docs_list):
+        """
+        Keep the passages of the latest Search block for Lookup[keyword].
+        """
+        self.page_parts = []
+        for query, docs in zip(queries, docs_list):
+            text = "\n".join((doc.get('contents') or doc.get('content') or '') for doc in (docs or []))
+            self.page_parts.append((query, text))
+        self.page = "\n".join(text for _, text in self.page_parts)
+        self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
+
+    def construct_lookup_list(self, keyword):
+        """Sentences containing keyword (case-insensitive) in the latest Search block, prefixed with their query."""
+        lookup_list = []
+        for query, text in (getattr(self, 'page_parts', None) or []):
+            # Sentence splitting as in ReAct_Model.construct_lookup_list.
+            sentences = []
+            for paragraph in text.split("\n"):
+                if paragraph.strip():
+                    sentences += paragraph.strip().split('. ')
+            sentences = [s.strip() for s in sentences if s.strip()]
+            sentences = [s if s.endswith(('.', '!', '?')) else s + '.' for s in sentences]
+            lookup_list += [f'[{query}] {s}' for s in sentences if keyword.lower() in s.lower()]
+        return lookup_list
+
     def inference(self, question, generation_temp=0.7, qid=None):
         self._current_qid = qid
         self.page = None
+        self.page_parts = None
         self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
 
         instruct_exps = self.instruction + self.examples_text
@@ -815,7 +844,7 @@ class ParallelReAct_Model(ReAct_Model):
             actions = self.extract_actions(action_text)
 
             if not actions:
-                observation = "Invalid action. Use Search[...] or Finish[...]."
+                observation = "Invalid action. Use Search[...], Lookup[...] or Finish[...]."
                 reasoning_path.append({
                     'think': thought,
                     'action_type': 'invalid',
@@ -855,8 +884,31 @@ class ParallelReAct_Model(ReAct_Model):
                 seen.add(key)
                 queries.append(entity)
 
+            # A block without searches may hold a Lookup: run the first one..
+            lookups = [entity for action_type, entity in actions if action_type == 'lookup']
+            if not queries and lookups:
+                keyword = lookups[0]
+                action_text = f"Lookup[{keyword}]"
+                observation = self.get_observation(action_text)[4] or "No more results."
+                observation = observation.replace('\\n', ' ').strip()
+                reasoning_path.append({
+                    'think': thought,
+                    'action_type': 'lookup',
+                    'entity': keyword,
+                    'observation': observation,
+                })
+                input_prompt += self.current_step_template.format(
+                    iter_num=iter_num,
+                    think=thought,
+                    action_text=action_text,
+                    observation=observation,
+                )
+                if iter_num == self.args.max_iter:
+                    break
+                continue
+
             if not queries:
-                observation = "Invalid action. Use Search[...] or Finish[...]."
+                observation = "Invalid action. Use Search[...], Lookup[...] or Finish[...]."
                 reasoning_path.append({
                     'think': thought,
                     'action_type': 'invalid',
@@ -879,6 +931,7 @@ class ParallelReAct_Model(ReAct_Model):
             action_text = "; ".join(f"Search[{q}]" for q in queries)
 
             docs_list, ranked_lists = self._search_many_for_step(queries, qid=qid)
+            self.set_lookup_page(queries, docs_list)
             observation = self.format_parallel_observation(queries, docs_list)
             if truncated:
                 observation = (

@@ -95,9 +95,10 @@ Here are some examples.\n"""
 
 PARALLEL_REACT_INSTRUCTION = """Solve a question answering task with interleaving Thought, Action, Observation steps.
 At each step you may issue one or more independent Search actions in the same Action block. All searches in one block are executed in parallel, and their observations are returned together. This lets you explore several independent pieces of information at once instead of one at a time.
-Action can be two types:
+Action can be three types:
 (1) Search[entity], which searches the corpus for the entity or phrase and returns the top passages.
-(2) Finish[answer], which returns the final numerical answer and finishes the task.
+(2) Lookup[keyword], which returns the next sentence containing keyword in the passages returned by the most recent Search action block.
+(3) Finish[answer], which returns the final numerical answer and finishes the task.
 To issue several searches, separate them with semicolons in the same Action block, for example:
 Thought 1: I need the values for A, B, and C, which are independent, so I can search for them in parallel.
 Action 1: Search[A]; Search[B]; Search[C]
