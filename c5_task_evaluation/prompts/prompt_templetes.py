@@ -195,6 +195,44 @@ Search results for "area of Region C": Region C covers 7,500 square kilometres.
 Thought 2: Regions A and C are above 5,000 square kilometres and Region B is not, so the answer is 2.
 Action 2: Finish[2]
 
+Question: How many colors does the flag of the country in which Amsterdam is located in share with the flag of the country in which Berlin is located in?
+Thought 1: I need the country in which Amsterdam is located in and the the country in which Berlin is located in. I can search these in parallel.
+Action 1: Search[country of Amsterdam]; Search[country of Berlin]
+Observation 1:
+Search results for "country of Amsterdam": The Netherlands.
+Search results for "country of Berlin": Germany.
+Thought 2: The countries are the Netherlands and Germany. Now I need to find the colors in their flags. These are indepedent, so I can search for them in parallel.
+Action 2: Search[flag colors of the Netherlands]; Search[flag colors of Germany]
+Observation 2: 
+Search results for "flag colors of the Netherlands": Red, White, Blue
+Search results for "flag colors of Germany": Black, Red, Yellow
+Thought 3: The colors they share is Red, that is 1 color.
+Action 3: Finish[1]
+
+Question: How much more revenue in dollars did company A make compared to company B in 2024?
+Thought 1: I need the revenue in 2024 for company A and company B. I can search for these in parallel.
+Action 1: Search[2024 revenue of company A]; Search[2024 revenue of company B]
+Observation 1:
+Search results for "2024 revenue of company A": 250000 dollars.
+Search results for "2024 revenue of company B": 180000 dollars.
+Thought 2: Company A made 250000 dollars in revenue and Company B made 180000 dollars in revenue. The difference is 70000.
+Action 2: Finish[70000]
+
+Question: How many total speakers worldwide are there of the official languages of Belgium?
+Thought 1: I need to find the official languages of Belgium.
+Action 1: Search[official languages of Belgium]
+Observation 1:
+Search results for "official languages of Belgium": French, German, Dutch.
+Thought 2: The official languages of Belgium are French, German and Dutch. I need to find the amount of speakers of each of these languages. I can search relevant pages in parallel for each language.
+Action 2: Search[amount of Dutch speakers]; Search[amount of French speakers]; Search[amount of German speakers]
+Observation 2:
+Search results for "amount of Dutch speakers": 25 million.
+Search results for "amount of German speakers": 314 million.
+Search results for "amount of French speakers": 334 million.
+Thought 3: Dutch has 25 million speakers, German has 314 million speakers and French has 334 million speakers. That is a total of 673 million speakers.
+Action 3: Finish[673000000]
+
+
 """
 
 SELF_ASK_PROMPT_MULTI_HOP = """Given the following question, answer it by providing follow up questions and intermediate answers. If intermediate questions are not necessarry, answer the question directly. You are provided with evidence that can help you arrive at the answer before the question.
