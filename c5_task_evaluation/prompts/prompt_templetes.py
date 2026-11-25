@@ -124,14 +124,76 @@ Search results for "employee count of company C": Company C has 30 employees.
 Thought 3: The counts are 10, 20, and 30. The total is 60.
 Action 3: Finish[60]
 
-Question: What is the median graph girth among Platonic graphs whose graph radius is less than or equal to 3?
-Thought 1: I need the graph girth and graph radius of the Platonic graphs. I can search for the relevant pages in parallel.
-Action 1: Search[Platonic graphs graph girth]; Search[Platonic graphs graph radius]
+Question: What is the average population of the three largest islands in the region?
+Thought 1: I need the list of the three largest islands and their populations. The population lookups are independent, so I can run them in parallel.
+Action 1: Search[largest islands in the region by area]; Search[population of Island A]; Search[population of Island B]
 Observation 1:
-Search results for "Platonic graphs graph girth": Tetrahedron 3, Cube 4, Octahedron 3, Dodecahedron 5, Icosahedron 3.
-Search results for "Platonic graphs graph radius": Tetrahedron 1, Cube 3, Octahedron 2, Dodecahedron 5, Icosahedron 3.
-Thought 2: The graphs with radius <= 3 are Tetrahedron (3), Cube (4), Octahedron (3), and Icosahedron (3). Their girths are 3, 4, 3, 3, so the median is 3.
-Action 2: Finish[3]
+Search results for "largest islands in the region by area": The three largest islands are Island A, Island B, and Island C.
+Search results for "population of Island A": Island A has a population of 120,000.
+Search results for "population of Island B": Island B has a population of 80,000.
+Thought 2: I still need the population of Island C, which was named in the first result.
+Action 2: Search[population of Island C]
+Observation 2:
+Search results for "population of Island C": Island C has a population of 40,000.
+Thought 3: The populations are 120,000, 80,000 and 40,000. Their average is 240,000 / 3 = 80,000.
+Action 3: Finish[80000]
+
+Question: How many of the three lakes are deeper than 100 metres?
+Thought 1: I need the maximum depth of each lake. The three lookups are independent, so I can search for them in parallel.
+Action 1: Search[largest lakes in the country]; Search[maximum depth of Lake A]; Search[maximum depth of Lake B]
+Observation 1:
+Search results for "largest lakes in the country": The largest lakes are Lake A, Lake B, and Lake C. Lake C reaches a maximum depth of 150 metres.
+Search results for "maximum depth of Lake A": Lake A has a maximum depth of 120 metres.
+Search results for "maximum depth of Lake B": Lake B has a maximum depth of 90 metres.
+Thought 2: The first result mentions Lake C's depth. I will confirm the depth values with a lookup in the latest search results.
+Action 2: Lookup[depth]
+Observation 2:
+(Result 1 / 3) [largest lakes in the country] Lake C reaches a maximum depth of 150 metres.
+(Result 2 / 3) [maximum depth of Lake A] Lake A has a maximum depth of 120 metres.
+(Result 3 / 3) [maximum depth of Lake B] Lake B has a maximum depth of 90 metres.
+Thought 3: The depths are 120, 90 and 150 metres. Those above 100 are Lake A and Lake C, so the answer is 2.
+Action 3: Finish[2]
+
+Question: What is the total length of the three longest rivers in the country?
+Thought 1: I need the three longest rivers and their lengths. The searches are independent, so I can run them in parallel.
+Action 1: Search[longest rivers in the country]; Search[length of River A]; Search[length of River B]
+Observation 1:
+Search results for "longest rivers in the country": The three longest rivers are River A, River B, and River C.
+Search results for "length of River A": River A is 1,200 kilometres long.
+Search results for "length of River B": No results found.
+Thought 2: River B's length was not returned. I will reformulate that search and also look up River C.
+Action 2: Search[River B length in kilometres]; Search[length of River C]
+Observation 2:
+Search results for "River B length in kilometres": River B is 900 kilometres long.
+Search results for "length of River C": River C is 600 kilometres long.
+Thought 3: The total is 1,200 + 900 + 600 = 2,700 kilometres.
+Action 3: Finish[2700]
+
+Question: How many of the three countries have a capital city with more than one million inhabitants?
+Thought 1: I need the capital of each country. The three lookups are independent, so I can search for them in parallel.
+Action 1: Search[capital of Country A]; Search[capital of Country B]; Search[capital of Country C]
+Observation 1:
+Search results for "capital of Country A": City A is the capital.
+Search results for "capital of Country B": City B is the capital.
+Search results for "capital of Country C": City C is the capital.
+Thought 2: I now need the populations of City A, City B, and City C. These are independent, so I can run the three lookups in parallel.
+Action 2: Search[population of City A]; Search[population of City B]; Search[population of City C]
+Observation 2:
+Search results for "population of City A": City A has 1,500,000 inhabitants.
+Search results for "population of City B": City B has 800,000 inhabitants.
+Search results for "population of City C": City C has 2,200,000 inhabitants.
+Thought 3: City A and City C exceed one million and City B does not, so the answer is 2.
+Action 3: Finish[2]
+
+Question: How many of the three regions have an area above 5,000 square kilometres?
+Thought 1: I need the area of each region. The three lookups are independent, so I can search for them in parallel.
+Action 1: Search[area of Region A]; Search[area of Region B]; Search[area of Region C]
+Observation 1:
+Search results for "area of Region A": Region A covers 6,200 square kilometres.
+Search results for "area of Region B": Region B covers 4,800 square kilometres.
+Search results for "area of Region C": Region C covers 7,500 square kilometres.
+Thought 2: Regions A and C are above 5,000 square kilometres and Region B is not, so the answer is 2.
+Action 2: Finish[2]
 
 """
 
