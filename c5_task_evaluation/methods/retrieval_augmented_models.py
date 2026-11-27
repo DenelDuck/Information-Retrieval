@@ -568,13 +568,8 @@ class ReAct_Model(BasicRAG):
     def retriever_search(self, search_query):
         qid = getattr(self, '_current_qid', None)
         search_docs, ranked_list = self._search_for_step(search_query, qid=qid)
-        self.page = ""
-        for doc in search_docs:
-            content = doc['contents']
-            title = content.split("\n")[0]
-            text = "\n".join(content.split("\n")[1:])
-            self.page += text
-        
+        self.page = "\n".join((doc.get('contents') or '') for doc in search_docs)
+
         self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
         
         return search_docs, ranked_list
@@ -591,7 +586,9 @@ class ReAct_Model(BasicRAG):
         sentences = []
         for p in paragraphs:
             sentences += p.split('. ')
-        sentences = [s.strip() + '.' for s in sentences if s.strip()]
+        sentences = [s.strip() for s in sentences if s.strip()]
+        # Only add a full stop when missing (as in ParallelReAct_Model.construct_lookup_list)
+        sentences = [s if s.endswith(('.', '!', '?')) else s + '.' for s in sentences]
 
         parts = sentences
         parts = [p for p in parts if keyword.lower() in p.lower()]
