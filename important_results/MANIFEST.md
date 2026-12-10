@@ -86,3 +86,7 @@ Suffixes: `full`, `q3i10`, `q5i10`, `q3i5`, `q10i5`, `q10i10` (Wiki1); `e_q3i10`
 `parallel-react-wiki1-q10i10-partial83.*` is a partial run: 83/169 queries, terminated by CUDA OOM. The source run has no metrics file; its `.json` was recomputed from the per-query file.
 
 Excluded from this set: `phase2_parallel_react_wiki1_pilot` (20 queries); `phase2_parallel_react_ecommerce_pilot_q10i5` (cancelled at 10/20).
+
+## Significance (Phase 2)
+
+`SIGNIFICANCE.md`: every Parallel ReAct run vs ReAct (`generation-react-<dataset>-4bit.*`) and ReAct+Lookup (`react-<dataset>.*`), paired by qid. EM/SM: exact McNemar; ER@1000: paired t-test. Regenerate from the repo root with `python c5_task_evaluation/significance_mcnemar.py --output important_results/SIGNIFICANCE.md`.
