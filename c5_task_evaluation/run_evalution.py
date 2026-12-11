@@ -17,7 +17,9 @@ Generation methods (valid only when pipeline=generation):
 
 Deep research models (when generation_method=deep_research):
   - research, search_r1, step_search: each uses a fixed HuggingFace model (downloaded from HF).
-  - self_ask, react, search_o1: use the --model argument (API or HF path).
+  - self_ask, react, parallel_react, search_o1: use the --model argument (API or HF path).
+  - parallel_react: ReAct variant that emits several Search[...] actions per step; all
+    searches in one step are retrieved with a single batch_search call.
 
 Multi-GPU: use --devices "0,1,2,3" to split queries across GPUs (data parallelism) for both pipelines. On CPU, use --num_workers N for parallel retrieval (BM25) or parallel generation (e.g. API-based models).
 
@@ -62,7 +64,7 @@ _project_root = _eval_dir.parent
 sys.path.insert(0, str(_project_root))
 
 from utils.general_utils import set_seed
-from c5_task_evaluation.methods.retrieval_augmented_models import NoRetrieval, SingleRetrieval, ReAct_Model, SelfAsk_Model, SearchO1_Model, ReSearch_Model, SearchR1_Model, StepSearch_Model
+from c5_task_evaluation.methods.retrieval_augmented_models import NoRetrieval, SingleRetrieval, ReAct_Model, ParallelReAct_Model, SelfAsk_Model, SearchO1_Model, ReSearch_Model, SearchR1_Model, StepSearch_Model
 from c5_task_evaluation.metrics.generation_eval_metrics import (
     soft_exact_match,
     clean_prediction_for_numeric,
@@ -265,6 +267,8 @@ def initialize_model(args):
             model = SelfAsk_Model(args.device, args)
         elif dm == 'react':
             model = ReAct_Model(args.device, args)
+        elif dm == 'parallel_react':
+            model = ParallelReAct_Model(args.device, args)
         elif dm == 'search_o1':
             model = SearchO1_Model(args.device, args)
         elif dm == 'research':
@@ -297,6 +301,11 @@ def run_generation_evaluation(args):
     print(f"Subset:      {args.subset_name}")
     print(f"Model:       {args.model_name_or_path}")
     print(f"Generation method: {args.generation_method}" + (f" ({args.deep_research_model})" if args.generation_method == 'deep_research' else ""))
+    if args.generation_method == 'deep_research':
+        print(f"Max iter:    {args.max_iter}")
+        print(f"Retrieval top-k per search: {args.retrieval_topk}")
+        if args.deep_research_model == 'parallel_react':
+            print(f"Parallel max queries per step: {args.parallel_max_queries}")
     print(f"Seed:        {args.seed}")
     print(f"Device:      {args.device}")
     print()
@@ -1178,7 +1187,7 @@ def main():
     # Generation arguments (only used when pipeline=generation)
     parser.add_argument('--model', type=str, default='Qwen/Qwen2.5-7B-Instruct', choices=['openai/gpt-4o', 'openai/gpt-5.2', 'anthropic/claude-sonnet-4.5', 'deepseek/deepseek-v3.2', 'qwen/qwen3-235b-a22b', 'Qwen/Qwen2.5-7B-Instruct'], help='Model for generation (default: openai/gpt-4o). Used only when pipeline=generation.')
     parser.add_argument('--generation_method', type=str, default='deep_research', choices=['no_retrieval', 'single_retrieval', 'deep_research'], help='Generation method: no_retrieval, single_retrieval, or deep_research (default: no_retrieval). Used only when pipeline=generation.')
-    parser.add_argument('--deep_research_model', type=str, default='react', choices=['self_ask', 'react', 'search_o1', 'research', 'search_r1', 'step_search'], help='Deep research model when generation_method=deep_research (default: react). Used only when pipeline=generation and generation_method=deep_research.')
+    parser.add_argument('--deep_research_model', type=str, default='react', choices=['self_ask', 'react', 'parallel_react', 'search_o1', 'research', 'search_r1', 'step_search'], help='Deep research model when generation_method=deep_research (default: react). Used only when pipeline=generation and generation_method=deep_research.')
 
     # Retriever arguments (used for pipeline=retrieval; also for pipeline=generation when generation_method is single_retrieval or deep_research)
     parser.add_argument('--retriever', type=str, default='e5', choices=['bm25', 'spladepp', 'rerank_l6', 'rerank_l12', 'contriever', 'dpr', 'bge', 'e5', 'oracle'], help='Retriever to use (default: contriever)')
@@ -1191,7 +1200,8 @@ def main():
     parser.add_argument('--faiss_gpu', action='store_true', default=False, help='Use GPU for FAISS computation')
 
     # Other arguments
-    parser.add_argument('--max_iter', type=int, default=20, help='Maximum iterations for multi-step models (default: 10)')
+    parser.add_argument('--max_iter', type=int, default=20, help='Maximum iterations for multi-step models (default: 20)')
+    parser.add_argument('--parallel_max_queries', type=int, default=3, help='Maximum number of Search[...] actions executed in one parallel_react step (default: 3)')
     parser.add_argument('--device', type=int, default=0, help='CUDA device ID when using single GPU (default: 0)')
     parser.add_argument('--devices', type=str, default=None, help='Comma-separated GPU IDs (e.g. "0,1,2,3"). If not set, all available GPUs are used automatically. Set to "0" to force single-GPU.')
     parser.add_argument('--num_workers', type=int, default=None, help='Number of CPU workers for parallel runs: retrieval with BM25 (CPU-only), or generation on CPU (e.g. API models). Enables multi-process parallelism. Default: 1 for generation; for retrieval BM25 same as devices or 1.')
@@ -1220,7 +1230,7 @@ def main():
     # Set model_name_or_path for compatibility
     args.model_name_or_path = args.model
 
-    # Deep research: research/search_r1/step_search use fixed HF models (downloaded from HF); self_ask/react/search_o1 use --model
+    # Deep research: research/search_r1/step_search use fixed HF models (downloaded from HF); self_ask/react/parallel_react/search_o1 use --model
     DEEP_RESEARCH_HF_MODELS = {
         "research": "gentrl/ReSearch-Qwen-7B-Instruct",
         "search_r1": "PeterJinGo/SearchR1-nq_hotpotqa_train-qwen2.5-7b-em-ppo-v0.3",
@@ -1343,8 +1353,8 @@ def main():
         if args.generation_method not in ('no_retrieval', 'single_retrieval', 'deep_research'):
             print(f"Error: generation_method must be one of no_retrieval, single_retrieval, deep_research (got {args.generation_method})")
             return 1
-        if args.generation_method == 'deep_research' and args.deep_research_model not in ('self_ask', 'react', 'search_o1', 'research', 'search_r1', 'step_search'):
-            print(f"Error: deep_research_model must be one of self_ask, react, search_o1, research, search_r1, step_search (got {args.deep_research_model})")
+        if args.generation_method == 'deep_research' and args.deep_research_model not in ('self_ask', 'react', 'parallel_react', 'search_o1', 'research', 'search_r1', 'step_search'):
+            print(f"Error: deep_research_model must be one of self_ask, react, parallel_react, search_o1, research, search_r1, step_search (got {args.deep_research_model})")
             return 1
 
     # Uncomment to merge leftover .rank* files in this run's output dir and exit (e.g. after interrupted multi-GPU run):

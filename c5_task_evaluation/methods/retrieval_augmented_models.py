@@ -18,6 +18,8 @@ from c5_task_evaluation.prompts.prompt_templetes import (
     PROMPT_SEARCHR1,
     PROMPT_STEPSEARCH,
     REACT_INSTRUCTION,
+    PARALLEL_REACT_INSTRUCTION,
+    PARALLEL_REACT_EXAMPLES,
     SELF_ASK_PROMPT_MULTI_HOP,
     get_multiqa_search_o1_instruction,
     get_task_instruction_openqa,
@@ -99,14 +101,61 @@ class BasicRAG:
             docs = self.retriever.search(query, qid=qid)
             return docs, None
         eval_k = max(self.args.retrieval_eval_ks) if getattr(self.args, 'retrieval_eval_ks', None) else 1000
-        topk = getattr(self.args, 'retrieval_topk', 3)
+        topk = getattr(self.args, 'retrieval_topk', 3) or 3
         docs, scores = self.retriever.search(query, num=eval_k, return_score=True, qid=qid)
         if not docs:
             return [], []
         ranked_list = list(zip(docs, scores))
         docs_for_llm = docs[:topk]
-        return docs_for_llm, ranked_list 
-    
+        return docs_for_llm, ranked_list
+
+    def _search_many_for_step(self, queries, qid=None):
+        """
+        Retrieve for several independent queries in one agent step.
+
+        Dense/BM25/SPLADE retrievers implement batch_search, so all queries are
+        encoded and searched together (one encoder forward pass and one FAISS
+        call for dense retrievers).  Retrievers without a working batch path
+        (e.g. the cross-encoder reranker) fall back to sequential _search_for_step.
+        """
+        queries = [q for q in queries if q]
+        if not queries:
+            return [], []
+
+        if getattr(self.args, 'generation_method', None) != 'deep_research':
+            docs_list = [self.retriever.search(q, qid=qid) for q in queries]
+            return docs_list, [None] * len(docs_list)
+
+        eval_k = max(self.args.retrieval_eval_ks) if getattr(self.args, 'retrieval_eval_ks', None) else 1000
+        topk = getattr(self.args, 'retrieval_topk', 3) or 3
+
+        # Oracle and precomputed retrievers are keyed by the original query id,
+        # not by the generated search string, and their batch_search drops qid.
+        if getattr(self.args, 'retriever_name', None) in ('oracle', 'precomputed'):
+            pairs = [self._search_for_step(q, qid=qid) for q in queries]
+            return [p[0] for p in pairs], [p[1] for p in pairs]
+
+        batch_docs = batch_scores = None
+        try:
+            batch_docs, batch_scores = self.retriever.batch_search(
+                queries, num=eval_k, return_score=True
+            )
+        except (NotImplementedError, AttributeError, TypeError):
+            batch_docs = batch_scores = None
+
+        if (batch_docs is None or batch_scores is None
+                or len(batch_docs) != len(queries)
+                or len(batch_scores) != len(queries)):
+            pairs = [self._search_for_step(q, qid=qid) for q in queries]
+            return [p[0] for p in pairs], [p[1] for p in pairs]
+
+        docs_list = [docs[:topk] for docs in batch_docs]
+        ranked_lists = [
+            list(zip(docs, scores))
+            for docs, scores in zip(batch_docs, batch_scores)
+        ]
+        return docs_list, ranked_lists
+
     def get_think(self, text):
         pattern = re.compile(r"<think>(.*?)</think>", re.DOTALL)
         matches = pattern.findall(text)
@@ -519,13 +568,8 @@ class ReAct_Model(BasicRAG):
     def retriever_search(self, search_query):
         qid = getattr(self, '_current_qid', None)
         search_docs, ranked_list = self._search_for_step(search_query, qid=qid)
-        self.page = ""
-        for doc in search_docs:
-            content = doc['contents']
-            title = content.split("\n")[0]
-            text = "\n".join(content.split("\n")[1:])
-            self.page += text
-        
+        self.page = "\n".join((doc.get('contents') or '') for doc in search_docs)
+
         self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
         
         return search_docs, ranked_list
@@ -542,7 +586,9 @@ class ReAct_Model(BasicRAG):
         sentences = []
         for p in paragraphs:
             sentences += p.split('. ')
-        sentences = [s.strip() + '.' for s in sentences if s.strip()]
+        sentences = [s.strip() for s in sentences if s.strip()]
+        # Only add a full stop when missing (as in ParallelReAct_Model.construct_lookup_list)
+        sentences = [s if s.endswith(('.', '!', '?')) else s + '.' for s in sentences]
 
         parts = sentences
         parts = [p for p in parts if keyword.lower() in p.lower()]
@@ -658,6 +704,277 @@ class ReAct_Model(BasicRAG):
             reasoning_path.append({'think': '', 'prediction': pred_answer})
         
         return reasoning_path, pred_answer
+
+
+class ParallelReAct_Model(ReAct_Model):
+    """
+    ReAct variant with breadth-first retrieval.
+
+    The model may emit several independent Search[...] actions in one Action
+    block.  All queries in that block are retrieved together with
+    BaseRetriever.batch_search (one encoder pass / FAISS call for dense
+    retrievers), and their observations are returned in the same prompt turn.
+    The rest of the loop (Thought -> Action -> Observation) is identical to
+    ReAct, so the two methods can be compared directly.
+
+    Lookup[keyword] works on the full text of all passages from the most recent
+    Search block (each returned sentence prefixed with its search query). 
+    """
+
+    def __init__(self, device, args):
+        super().__init__(device, args)
+        max_queries = getattr(args, 'parallel_max_queries', 3) or 3
+        self.max_parallel_queries = max(1, int(max_queries))
+        self.instruction = PARALLEL_REACT_INSTRUCTION.replace(
+            "{max_queries}", str(self.max_parallel_queries)
+        )
+        self.examples_text = PARALLEL_REACT_EXAMPLES
+        self.current_step_template = (
+            'Thought {iter_num}: {think}\n'
+            'Action {iter_num}: {action_text}\n'
+            'Observation {iter_num}:\n{observation}\n'
+        )
+
+    @staticmethod
+    def extract_actions(action_text):
+        """Return all (action_type, entity) pairs in an action block."""
+        if not action_text:
+            return []
+        actions = []
+        for action_type, entity in re.findall(r"(\w+)\[([^\]]*)\]", action_text):
+            entity = entity.strip().strip('"').strip("'").strip()
+            if entity:
+                actions.append((action_type.lower(), entity))
+        return actions
+
+    @staticmethod
+    def format_parallel_observation(queries, docs_list):
+        """Label each query's passages so the model knows which result came from which search."""
+        parts = []
+        for query, docs in zip(queries, docs_list):
+            if docs:
+                parts.append(f'Search results for "{query}":\n{passages2string(docs)}')
+            else:
+                parts.append(f'Search results for "{query}":\nNo results found.')
+        return "\n\n".join(parts)
+
+    def set_lookup_page(self, queries, docs_list):
+        """
+        Keep the passages of the latest Search block for Lookup[keyword].
+        """
+        self.page_parts = []
+        for query, docs in zip(queries, docs_list):
+            text = "\n".join((doc.get('contents') or doc.get('content') or '') for doc in (docs or []))
+            self.page_parts.append((query, text))
+        self.page = "\n".join(text for _, text in self.page_parts)
+        self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
+
+    def construct_lookup_list(self, keyword):
+        """Sentences containing keyword (case-insensitive) in the latest Search block, prefixed with their query."""
+        lookup_list = []
+        for query, text in (getattr(self, 'page_parts', None) or []):
+            # Sentence splitting as in ReAct_Model.construct_lookup_list.
+            sentences = []
+            for paragraph in text.split("\n"):
+                if paragraph.strip():
+                    sentences += paragraph.strip().split('. ')
+            sentences = [s.strip() for s in sentences if s.strip()]
+            sentences = [s if s.endswith(('.', '!', '?')) else s + '.' for s in sentences]
+            lookup_list += [f'[{query}] {s}' for s in sentences if keyword.lower() in s.lower()]
+        return lookup_list
+
+    def inference(self, question, generation_temp=0.7, qid=None):
+        self._current_qid = qid
+        self.page = None
+        self.page_parts = None
+        self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
+
+        instruct_exps = self.instruction + self.examples_text
+        input_prompt = instruct_exps + f"Question: {question}\n"
+
+        reasoning_path = []
+        pred_answer = None
+        iter_num = 0
+
+        for iter_num in range(1, self.args.max_iter + 1):
+            messages = [
+                {"role": "system", "content": ''},
+                {"role": "user", "content": input_prompt + f"Thought {iter_num}:"}
+            ]
+            thought_action, _ = self.generator.generate(
+                messages,
+                self.generate_stopping_criteria([
+                    f"\n\nObservation {iter_num}:",
+                    f"\nObservation {iter_num}:",
+                    f"Observation {iter_num}:",
+                    f"Observation {iter_num}: ",
+                    f"\nObservation {iter_num}: ",
+                ]),
+                temperature=generation_temp
+            )
+
+            # Split Thought from Action.  Accept both "Action N:" and "Actions N:".
+            thought = None
+            action = None
+            for marker in (f"Action {iter_num}:", f"Actions {iter_num}:"):
+                if marker in thought_action:
+                    thought, action = thought_action.strip().split(marker, 1)
+                    break
+            if thought is None:
+                thought = thought_action.strip().split('\n')[0]
+                messages = [
+                    {"role": "system", "content": ''},
+                    {"role": "user", "content": input_prompt + f"Thought {iter_num}: {thought}\nAction {iter_num}:"}
+                ]
+                action, _ = self.generator.generate(
+                    messages,
+                    self.generate_stopping_criteria([
+                        f"\n\nObservation {iter_num}:",
+                        f"\nObservation {iter_num}:",
+                        f"Observation {iter_num}:",
+                    ]),
+                    temperature=generation_temp
+                )
+
+            thought = thought.replace('\n', ' ').strip()
+            action_text = self.clean_action(action).replace('\n', ' ').strip()
+            actions = self.extract_actions(action_text)
+
+            if not actions:
+                observation = "Invalid action. Use Search[...], Lookup[...] or Finish[...]."
+                reasoning_path.append({
+                    'think': thought,
+                    'action_type': 'invalid',
+                    'observation': observation,
+                })
+                input_prompt += self.current_step_template.format(
+                    iter_num=iter_num,
+                    think=thought,
+                    action_text=action_text or "None",
+                    observation=observation,
+                )
+                if iter_num == self.args.max_iter:
+                    break
+                continue
+
+            # Finish ends the episode; if the model mixed Finish with searches,
+            # finish takes precedence.
+            finishes = [entity for action_type, entity in actions if action_type == 'finish']
+            if finishes:
+                pred_answer = finishes[0]
+                reasoning_path.append({
+                    'think': thought,
+                    'action_type': 'finish',
+                    'prediction': pred_answer,
+                })
+                break
+
+            # Collect and deduplicate the parallel search queries.
+            queries = []
+            seen = set()
+            for action_type, entity in actions:
+                if action_type != 'search':
+                    continue
+                key = entity.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                queries.append(entity)
+
+            # A block without searches may hold a Lookup: run the first one..
+            lookups = [entity for action_type, entity in actions if action_type == 'lookup']
+            if not queries and lookups:
+                keyword = lookups[0]
+                action_text = f"Lookup[{keyword}]"
+                observation = self.get_observation(action_text)[4] or "No more results."
+                observation = observation.replace('\\n', ' ').strip()
+                reasoning_path.append({
+                    'think': thought,
+                    'action_type': 'lookup',
+                    'entity': keyword,
+                    'observation': observation,
+                })
+                input_prompt += self.current_step_template.format(
+                    iter_num=iter_num,
+                    think=thought,
+                    action_text=action_text,
+                    observation=observation,
+                )
+                if iter_num == self.args.max_iter:
+                    break
+                continue
+
+            if not queries:
+                observation = "Invalid action. Use Search[...], Lookup[...] or Finish[...]."
+                reasoning_path.append({
+                    'think': thought,
+                    'action_type': 'invalid',
+                    'observation': observation,
+                })
+                input_prompt += self.current_step_template.format(
+                    iter_num=iter_num,
+                    think=thought,
+                    action_text=action_text or "None",
+                    observation=observation,
+                )
+                if iter_num == self.args.max_iter:
+                    break
+                continue
+
+            truncated = len(queries) > self.max_parallel_queries
+            if truncated:
+                queries = queries[:self.max_parallel_queries]
+            # Normalise the action shown back to the model to the queries actually run.
+            action_text = "; ".join(f"Search[{q}]" for q in queries)
+
+            docs_list, ranked_lists = self._search_many_for_step(queries, qid=qid)
+            self.set_lookup_page(queries, docs_list)
+            observation = self.format_parallel_observation(queries, docs_list)
+            if truncated:
+                observation = (
+                    f"(Only the first {len(queries)} searches were executed.)\n" + observation
+                )
+            observation = observation.replace('\\n', ' ').strip()
+
+            for parallel_index, (query, docs, ranked_list) in enumerate(
+                    zip(queries, docs_list, ranked_lists)):
+                step_entry = {
+                    'think': thought,
+                    'action_type': 'search',
+                    'search_query': query,
+                    'docs': docs,
+                    'parallel_group': iter_num,
+                    'parallel_index': parallel_index,
+                }
+                if ranked_list is not None:
+                    step_entry['ranked_list'] = ranked_list
+                reasoning_path.append(step_entry)
+
+            input_prompt += self.current_step_template.format(
+                iter_num=iter_num,
+                think=thought,
+                action_text=action_text,
+                observation=observation,
+            )
+            if iter_num == self.args.max_iter:
+                break
+
+        # If the model never emitted Finish[...], ask for a short final answer.
+        if pred_answer is None:
+            messages = [
+                {"role": "system", "content": ''},
+                {"role": "user", "content": input_prompt + f"Action {iter_num+1}: Finish["}
+            ]
+            output_text, _ = self.generator.generate(
+                messages,
+                self.generate_stopping_criteria(["]", "] ", ']\n', ']\n ', ']\n\n', ']\n\n ']),
+                max_new_tokens=32
+            )
+            pred_answer = output_text[:-1]
+            reasoning_path.append({'think': '', 'prediction': pred_answer})
+
+        return reasoning_path, pred_answer
+
 
 class SearchO1_Model(BasicRAG):
     def __init__(self, device, args):

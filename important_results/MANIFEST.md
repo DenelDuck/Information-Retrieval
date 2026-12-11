@@ -1,6 +1,6 @@
 # Important results
 
-Final Phase-1 runs. Each `<name>.json` is the aggregated metrics file; `<name>.jsonl` is the per-query file.
+Final Phase-1 and Phase-2 runs. Each `<name>.json` is the aggregated metrics file; `<name>.jsonl` is the per-query file.
 
 Retrieval runs use E5 only. Generation runs use E5 + Qwen2.5-7B-Instruct in 4-bit NF4 (fp16 compute) unless the filename says `fp16`; seed 42; sampling, temperature 0.7.
 
@@ -59,3 +59,34 @@ The `#!` characters in the retrieval run names are literal; they came from a mal
 - `run_output/smoke_e5_wiki1/` (5-query smoke test), `run_output/smoke_gen50_wiki1/` (1 query)
 - `asis_bf16_wiki1_lim5/` (aborted, 0 per-query records)
 - empty `run_output/phase1_e5_wiki1/`, `run_output/phase1_e5_ecommerce/`, `run_output/run_1/`
+
+## Parallel ReAct (Phase 2)
+
+All runs: E5 + Qwen2.5-7B-Instruct, 4-bit NF4, seed 42, `retrieval_topk=3`.
+`q` = `max_parallel_queries`, `i` = `max_iter`.
+`old` prompt = 2 examples (no Lookup); `new` prompt = 6 examples including Lookup.
+
+| file | dataset | n | q | i | prompt | EM | SM50 | SM90 | ER@1000 |
+|---|---|---|---|---|---|---|---|---|---|
+| `parallel-react-wiki1-full.*` | Wiki1 | 169 | 3 | 10 | old | 9.47 | 30.77 | 44.97 | 85.41 |
+| `parallel-react-wiki1-q3i10.*` | Wiki1 | 169 | 3 | 10 | new | 8.88 | 29.59 | 47.93 | 83.05 |
+| `parallel-react-wiki1-q5i10.*` | Wiki1 | 169 | 5 | 10 | new | 10.65 | 31.36 | 47.34 | 82.87 |
+| `parallel-react-wiki1-q3i5.*` | Wiki1 | 169 | 3 | 5 | new | 11.24 | 32.54 | 46.75 | 83.30 |
+| `parallel-react-wiki1-q10i5.*` | Wiki1 | 169 | 10 | 5 | new | 8.88 | 31.95 | 46.15 | 83.12 |
+| `parallel-react-wiki1-q10i10-partial83.*` | Wiki1 | 83 | 10 | 10 | new | 9.64 | 36.14 | 45.78 | 81.41 |
+| `parallel-react-ecommerce-full.*` | Ecommerce | 900 | 3 | 10 | old | 1.89 | 14.56 | 30.89 | 70.71 |
+| `parallel-react-ecommerce-q3i10.*` | Ecommerce | 900 | 3 | 10 | new | 2.11 | 13.89 | 33.78 | 70.57 |
+| `parallel-react-ecommerce-q3i5.*` | Ecommerce | 900 | 3 | 5 | new | 1.89 | 16.44 | 42.89 | 70.60 |
+| `parallel-react-ecommerce-q5i5.*` | Ecommerce | 900 | 5 | 5 | new | 2.89 | 17.78 | 37.89 | 70.23 |
+| `parallel-react-ecommerce-q5i10.*` | Ecommerce | 900 | 5 | 10 | new | 2.00 | 12.67 | 32.00 | 70.24 |
+
+Source pattern: `run_output/phase2_parallel_react_<dataset>_<suffix>/<dataset>_test/generation_deep_research_parallel_react/`.
+Suffixes: `full`, `q3i10`, `q5i10`, `q3i5`, `q10i5`, `q10i10` (Wiki1); `e_q3i10`, `e_q3i5`, `e_q5i5`, `e_q5i10` (Ecommerce).
+
+`parallel-react-wiki1-q10i10-partial83.*` is a partial run: 83/169 queries, terminated by CUDA OOM. The source run has no metrics file; its `.json` was recomputed from the per-query file.
+
+Excluded from this set: `phase2_parallel_react_wiki1_pilot` (20 queries); `phase2_parallel_react_ecommerce_pilot_q10i5` (cancelled at 10/20).
+
+## Significance (Phase 2)
+
+`SIGNIFICANCE.md`: every Parallel ReAct run vs ReAct (`generation-react-<dataset>-4bit.*`) and ReAct+Lookup (`react-<dataset>.*`), paired by qid. EM/SM: exact McNemar; ER@1000: paired t-test. Regenerate from the repo root with `python c5_task_evaluation/significance_mcnemar.py --output important_results/SIGNIFICANCE.md`.

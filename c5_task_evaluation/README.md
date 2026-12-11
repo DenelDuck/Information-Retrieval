@@ -55,7 +55,9 @@ Point `--corpus_path` and `--index_dir` to the downloaded paths.
 | `--retrieval_results_file` | Optional TREC retrieval results; if set and exists, skip retrieval (single_retrieval). |
 | `--model` | Generation model (e.g. `Qwen/Qwen2.5-7B-Instruct`). Used when `pipeline=generation`. |
 | `--generation_method` | `no_retrieval`, `single_retrieval`, or `deep_research`. |
-| `--deep_research_model` | When deep_research: `self_ask`, `react`, `search_o1`, `research`, `search_r1`, `step_search`. |
+| `--deep_research_model` | When deep_research: `self_ask`, `react`, `parallel_react`, `search_o1`, `research`, `search_r1`, `step_search`. |
+| `--parallel_max_queries` | For `parallel_react`: max `Search[...]` actions executed in one step (default: 3). |
+| `--max_iter` | Max agent iterations for deep_research (default: 20). |
 | `--run` | Run ID for output paths. |
 | `--output_dir` | Override output directory. |
 | `--limit` | Max samples (for testing). |
@@ -120,9 +122,40 @@ python c5_task_evaluation/run_evalution.py \
   --run run_1
 ```
 
-We evaluate both the intermediate retrieval and the final answer generation. The retrieval eval is done by interleaving the ranked lists of subqueries (one merged list per query, dedup by doc ID), then computing entity recall@k on that merged list. Generation eval is exact/soft match on the final answer.
+**5. Deep research (parallel_react, breadth-first retrieval):**
 
-**Script (run from project root):** `scripts/evaluation/run_evaluation.sh` — set `pipeline`, `dataset`, `subset`, `retriever`, `model`, `generation_method`, `deep_research_model`, `run` in the script then run (e.g. via Slurm).
+```bash
+python c5_task_evaluation/run_evalution.py \
+  --pipeline generation \
+  --dataset wikidata \
+  --subset test \
+  --model Qwen/Qwen2.5-7B-Instruct \
+  --generation_method deep_research \
+  --deep_research_model parallel_react \
+  --parallel_max_queries 3 \
+  --max_iter 10 \
+  --retriever e5 \
+  --retrieval_topk 3 \
+  --retrieval_eval_ks 3 10 100 1000 \
+  --run run_parallel_react
+```
+
+`parallel_react` is a ReAct variant for breadth-first retrieval. Instead of one `Search[...]` per turn, the model may emit several independent searches in one `Action` block:
+
+```text
+Thought 1: I need the values for A, B, and C, which are independent.
+Action 1: Search[A]; Search[B]; Search[C]
+```
+
+All queries in the block are retrieved with one `batch_search` call. For E5 this batches the query encoding and performs one FAISS `search` on the resulting matrix; BM25 and SPLADE expose the same interface (their current batch implementation loops over queries), and rerankers fall back to sequential retrieval. The observations for all queries are returned together, so the agent can reason over the full frontier before deciding what to search next.
+
+`--parallel_max_queries` caps the searches per step (default 3), and `--retrieval_topk` controls the number of passages per query inserted into the prompt. Keep the product `parallel_max_queries * retrieval_topk * max_iter` in mind: observations accumulate in the prompt and must fit the model context.
+
+For a controlled comparison against ReAct, match the document budget per step: `parallel_react` with 3 queries × 3 docs sees 9 documents per step, so compare it with ReAct at `retrieval_topk 9`, or set `parallel_react` to `retrieval_topk 1` to keep 3 documents per step. Also match `max_iter` between the two runs.
+
+We evaluate both the intermediate retrieval and the final answer generation. The retrieval eval is done by interleaving the ranked lists of subqueries (one merged list per query, dedup by doc ID), then computing entity recall@k on that merged list. Generation eval is exact/soft match on the final answer. For `parallel_react`, each query in a parallel block is a separate subquery in the merged list; the per-query output stores `parallel_group` and `parallel_index` for each search step, so the number of parallel searches and the extra entities they bring can be analyzed afterwards.
+
+**Script (run from project root):** `scripts/evaluation/run_evaluation.sh` — set `pipeline`, `dataset`, `subset`, `retriever`, `model`, `generation_method`, `deep_research_model`, `run` in the script then run (e.g. via Slurm). A ready-to-use Phase-2 scheduler script is `run_parallel_react.sh`.
 
 ---
 
