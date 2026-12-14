@@ -27,7 +27,7 @@ BASELINES = {
     'ReAct+Lookup': 'react-{ds}.jsonl',
 }
 PARALLEL_RUNS = {
-    'wiki1': ['full', 'q3i10', 'q5i10', 'q3i5', 'q10i5', 'q10i10-partial83'],
+    'wiki1': ['full', 'q3i10', 'q5i10', 'q3i5', 'q5i5', 'q10i5', 'q10i10-partial83'],
     'ecommerce': ['full', 'q3i10', 'q3i5', 'q5i5', 'q5i10'],
 }
 METRICS = [('EM', lambda r: r['exact_match'] == 1)] + [

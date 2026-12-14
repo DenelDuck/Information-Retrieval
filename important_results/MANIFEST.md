@@ -72,6 +72,7 @@ All runs: E5 + Qwen2.5-7B-Instruct, 4-bit NF4, seed 42, `retrieval_topk=3`.
 | `parallel-react-wiki1-q3i10.*` | Wiki1 | 169 | 3 | 10 | new | 8.88 | 29.59 | 47.93 | 83.05 |
 | `parallel-react-wiki1-q5i10.*` | Wiki1 | 169 | 5 | 10 | new | 10.65 | 31.36 | 47.34 | 82.87 |
 | `parallel-react-wiki1-q3i5.*` | Wiki1 | 169 | 3 | 5 | new | 11.24 | 32.54 | 46.75 | 83.30 |
+| `parallel-react-wiki1-q5i5.*` | Wiki1 | 169 | 5 | 5 | new | 10.06 | 34.91 | 52.07 | 84.71 |
 | `parallel-react-wiki1-q10i5.*` | Wiki1 | 169 | 10 | 5 | new | 8.88 | 31.95 | 46.15 | 83.12 |
 | `parallel-react-wiki1-q10i10-partial83.*` | Wiki1 | 83 | 10 | 10 | new | 9.64 | 36.14 | 45.78 | 81.41 |
 | `parallel-react-ecommerce-full.*` | Ecommerce | 900 | 3 | 10 | old | 1.89 | 14.56 | 30.89 | 70.71 |
@@ -81,7 +82,7 @@ All runs: E5 + Qwen2.5-7B-Instruct, 4-bit NF4, seed 42, `retrieval_topk=3`.
 | `parallel-react-ecommerce-q5i10.*` | Ecommerce | 900 | 5 | 10 | new | 2.00 | 12.67 | 32.00 | 70.24 |
 
 Source pattern: `run_output/phase2_parallel_react_<dataset>_<suffix>/<dataset>_test/generation_deep_research_parallel_react/`.
-Suffixes: `full`, `q3i10`, `q5i10`, `q3i5`, `q10i5`, `q10i10` (Wiki1); `e_q3i10`, `e_q3i5`, `e_q5i5`, `e_q5i10` (Ecommerce).
+Suffixes: `full`, `q3i10`, `q5i10`, `q3i5`, `q5i5`, `q10i5`, `q10i10` (Wiki1); `e_q3i10`, `e_q3i5`, `e_q5i5`, `e_q5i10` (Ecommerce).
 
 `parallel-react-wiki1-q10i10-partial83.*` is a partial run: 83/169 queries, terminated by CUDA OOM. The source run has no metrics file; its `.json` was recomputed from the per-query file.
 
